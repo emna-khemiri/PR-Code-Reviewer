@@ -10,9 +10,7 @@ import asyncio
 import logging
 import logging.handlers
 import os
-import sys
 
-from gemini_reviewer import Config, CodeReviewer, ReviewResult
 
 
 def setup_logging_from_config(config: Config):
