@@ -1,0 +1,26 @@
+name: PR Code Review
+
+on:
+  issue_comment:
+    types: [created]
+
+jobs:
+  review:
+    runs-on: ubuntu-latest
+
+    # Only run if the comment is on a Pull Request (not a regular issue)
+    if: github.event.issue.pull_request != null
+
+    permissions:
+      contents: read        # Read the code
+      pull-requests: write  # Post comments on PRs
+      checks: write         # Update the checks status (pass/fail badge)
+
+    steps:
+      - name: Run Gemini Code Review
+        uses: emna-khemiri/PR-Code-Reviewer@main   # ← CHANGE THIS
+        with:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          MODEL: 'gemini-2.5-flash'
+          MIN_CONFIDENCE_TO_POST: 'high'
