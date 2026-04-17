@@ -74,6 +74,7 @@ class GeminiConfig:
     retry_delay_min: int = 4
     retry_delay_max: int = 60
     max_prompt_length: int = 100000
+    rpm_limit: int = 5
     
     def __post_init__(self):
         """Validate Gemini configuration."""
@@ -251,7 +252,8 @@ class Config:
             model_name=os.environ.get("GEMINI_MODEL", "gemini-2.5-flash"),
             temperature=float(os.environ.get("GEMINI_TEMPERATURE", "0.8")),
             top_p=float(os.environ.get("GEMINI_TOP_P", "0.95")),
-            max_output_tokens=int(os.environ.get("GEMINI_MAX_TOKENS", "8192"))
+            max_output_tokens=int(os.environ.get("GEMINI_MAX_TOKENS", "8192")),
+            rpm_limit=int(os.environ.get("GEMINI_RPM", "5")),
         )
         
         # Review configuration

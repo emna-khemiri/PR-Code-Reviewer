@@ -15,6 +15,8 @@ a Claude variant wired behind the same shape.
 import hashlib
 import json
 import logging
+import re
+import threading
 import time
 from datetime import timedelta
 from typing import Any, Callable, Dict, List, Optional, Tuple
@@ -36,13 +38,15 @@ from .models import AIResponse, AnalysisContext, HunkInfo, ReviewPriority
 logger = logging.getLogger(__name__)
 
 
-# Errors that deserve a retry with exponential backoff: 429 (rate limit) and 5xx.
-# We match on message substrings because the SDK wraps the HTTP layer.
-_RETRYABLE_SUBSTRINGS = (
+_RATE_LIMIT_SUBSTRINGS = (
     "429",
     "rate limit",
     "quota",
     "resource has been exhausted",
+    "ratequotaexceeded",
+)
+
+_SERVER_ERROR_SUBSTRINGS = (
     "500",
     "502",
     "503",
@@ -54,15 +58,59 @@ _RETRYABLE_SUBSTRINGS = (
 
 
 class _RetryableGeminiError(Exception):
-    """Wrapped form of transient Gemini errors that tenacity should retry."""
+    """Transient server error (5xx) — short exponential backoff."""
+
+
+class _RateLimitError(_RetryableGeminiError):
+    """429 / quota exceeded — needs a long wait before retrying."""
 
 
 def _classify_and_raise(exc: Exception) -> None:
-    """Re-raise transient errors as ``_RetryableGeminiError`` so tenacity retries."""
+    """Re-raise transient errors in the appropriate retry-class."""
     text = str(exc).lower()
-    if any(s in text for s in _RETRYABLE_SUBSTRINGS):
+    if any(s in text for s in _RATE_LIMIT_SUBSTRINGS):
+        raise _RateLimitError(str(exc)) from exc
+    if any(s in text for s in _SERVER_ERROR_SUBSTRINGS):
         raise _RetryableGeminiError(str(exc)) from exc
     raise exc
+
+
+def _parse_retry_after(exc: Exception) -> Optional[float]:
+    """Extract a suggested wait (seconds) from a 429 error message, if present."""
+    text = str(exc)
+    # Gemini proto: {"retryDelay": "60s"} or {"seconds": 60}
+    m = re.search(r'"seconds":\s*(\d+)', text)
+    if m:
+        return float(m.group(1))
+    m = re.search(r'retryDelay["\s:]+(\d+)', text)
+    if m:
+        return float(m.group(1))
+    # Plain-text "retry after N seconds"
+    m = re.search(r'retry[_\s\-]*after[:\s]+(\d+)', text, re.IGNORECASE)
+    if m:
+        return float(m.group(1))
+    return None
+
+
+class _RateLimiter:
+    """Proactively space API calls to stay within the model's RPM limit.
+
+    Acquires a slot before each call. If the minimum inter-request interval
+    has not yet elapsed, sleeps for the remainder. Thread-safe.
+    """
+
+    def __init__(self, rpm: int) -> None:
+        self._interval = 60.0 / max(1, rpm)
+        self._last_ts = 0.0
+        self._lock = threading.Lock()
+
+    def acquire(self) -> None:
+        with self._lock:
+            wait = self._last_ts + self._interval - time.time()
+            if wait > 0:
+                logger.debug("Rate limiter: sleeping %.1fs to honour RPM cap", wait)
+                time.sleep(wait)
+            self._last_ts = time.time()
 
 
 class GeminiClientError(Exception):
@@ -100,7 +148,9 @@ class GeminiClient:
             "temperature": config.temperature,
             "top_p": config.top_p,
         }
-        
+
+        self._rate_limiter = _RateLimiter(config.rpm_limit)
+
         # Statistics tracking
         self._total_requests = 0
         self._successful_requests = 0
@@ -738,32 +788,51 @@ class GeminiClient:
     # ------------------------------------------------------------------
 
     def _call_with_retry(self, func: Callable[[], Any]) -> Any:
-        """Execute ``func`` with exponential-backoff retries on 429/5xx.
+        """Execute ``func`` with rate limiting and smart retry logic.
 
-        Max 3 retries (configurable through ``config.max_retries``).
+        - Proactively acquires a rate-limiter slot before each attempt.
+        - 429 / quota errors: up to 5 retries, waiting 60-120 s (or the
+          server-suggested Retry-After delay when present).
+        - 5xx server errors: up to ``config.max_retries`` retries with the
+          configured short exponential backoff.
         """
-        retries = max(1, self.config.max_retries)
+        cfg = self.config
+        rate_limit_retries = 5
+        server_retries = max(1, cfg.max_retries)
+
+        def _smart_wait(retry_state: Any) -> float:
+            exc = retry_state.outcome.exception()
+            if isinstance(exc, _RateLimitError):
+                suggested = _parse_retry_after(exc)
+                if suggested:
+                    logger.info("Gemini suggested retry-after=%.0fs", suggested)
+                    return suggested
+                # Exponential with a 60 s floor so we clear the RPM window.
+                return min(60.0 * (2 ** (retry_state.attempt_number - 1)), 120.0)
+            # Server error: short exponential
+            return min(
+                cfg.retry_delay_min * (2 ** retry_state.attempt_number),
+                cfg.retry_delay_max,
+            )
+
+        max_attempts = max(rate_limit_retries, server_retries)
 
         @retry(
-            stop=stop_after_attempt(retries),
-            wait=wait_exponential(
-                multiplier=2,
-                min=self.config.retry_delay_min,
-                max=self.config.retry_delay_max,
-            ),
-            retry=retry_if_exception_type(_RetryableGeminiError),
+            stop=stop_after_attempt(max_attempts),
+            wait=_smart_wait,
+            retry=retry_if_exception_type((_RateLimitError, _RetryableGeminiError)),
             reraise=True,
         )
         def _runner():
+            self._rate_limiter.acquire()
             try:
                 return func()
-            except Exception as exc:  # classify then re-raise
+            except Exception as exc:
                 _classify_and_raise(exc)
 
         try:
             return _runner()
         except RetryError as exc:
-            # Unwrap the inner exception for callers.
             inner = exc.last_attempt.exception() if exc.last_attempt else exc
             raise inner or exc
 

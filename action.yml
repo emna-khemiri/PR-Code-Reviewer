@@ -40,6 +40,10 @@ inputs:
     description: 'Max concurrent PR reviews in the same process.'
     required: false
     default: '3'
+  GEMINI_RPM:
+    description: 'Max requests per minute to Gemini. Set to 5 for free-tier flash, 60+ for paid.'
+    required: false
+    default: '5'
   MIN_CONFIDENCE_TO_POST:
     description: 'Minimum finding confidence to post inline (low|medium|high).'
     required: false
@@ -88,6 +92,7 @@ runs:
         SMALL_PR_FILES_THRESHOLD: ${{ inputs.SMALL_PR_FILES_THRESHOLD }}
         SMALL_PR_LINES_THRESHOLD: ${{ inputs.SMALL_PR_LINES_THRESHOLD }}
         MAX_CONCURRENT_REVIEWS: ${{ inputs.MAX_CONCURRENT_REVIEWS }}
+        GEMINI_RPM: ${{ inputs.GEMINI_RPM }}
         MIN_CONFIDENCE_TO_POST: ${{ inputs.MIN_CONFIDENCE_TO_POST }}
         PROMPT_CACHE_TTL_SECONDS: ${{ inputs.PROMPT_CACHE_TTL_SECONDS }}
         CODING_CONVENTIONS: ${{ inputs.CODING_CONVENTIONS }}
