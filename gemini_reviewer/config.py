@@ -99,36 +99,7 @@ class GeminiConfig:
         return len(api_key) > 10
 
 
-@dataclass
-class ReviewConfig:
-    """Configuration for code review behavior."""
-    review_mode: ReviewMode = ReviewMode.STANDARD
-    focus_areas: List[ReviewFocus] = field(default_factory=lambda: [ReviewFocus.ALL])
-    exclude_patterns: List[str] = field(default_factory=list)
-    include_patterns: List[str] = field(default_factory=list)
-    max_files_per_review: int = 50
-    max_lines_per_hunk: int = 500
-    max_hunks_per_file: int = 20
-    min_line_changes: int = 1
-    review_test_files: bool = False
-    review_docs: bool = False
-    custom_prompt_template: Optional[str] = None
-    priority_threshold: ReviewPriority = ReviewPriority.LOW
-    
-    def __post_init__(self):
-        """Validate review configuration."""
-        if self.max_files_per_review <= 0:
-            raise ValueError("max_files_per_review must be positive")
-            
-        if self.max_lines_per_hunk <= 0:
-            raise ValueError("max_lines_per_hunk must be positive")
-            
-        # Set default exclude patterns if none specified
-        if not self.exclude_patterns:
-            self.exclude_patterns = [
-                "*.md", "*.txt", "*.yml", "*.yaml", "*.json",
-                "package-lock.json", "yarn.lock", "*.log"
-            ]
+
 
 
 @dataclass
@@ -154,56 +125,6 @@ class PerformanceConfig:
             self.max_concurrent_reviews = 1
 
 
-@dataclass
-class AgentConfig:
-    """Configuration for the agentic reviewer (routing, tools, caching).
-
-    These values are driven by env vars so that the single-model swap (Gemini
-    free/paid, Claude) only touches MODEL — everything else stays identical.
-    """
-    # Small vs. large routing thresholds.
-    small_pr_files_threshold: int = 5
-    small_pr_lines_threshold: int = 50
-
-    # Agentic loop budget.
-    max_iterations: int = 6
-    timeout_ms: int = 30_000
-
-    # Only post inline comments at this confidence level or higher.
-    # Values: "low" | "medium" | "high". Default "high" per requirements.
-    min_confidence_to_post: str = "high"
-
-    # Prompt-cache TTL for the system prompt + coding-conventions block.
-    # Gemini context caching TTL is expressed in seconds; 1 hour default.
-    prompt_cache_ttl_seconds: int = 3600
-
-    # Per-PR in-memory file cache limits (defensive bound so a rogue agent
-    # run cannot exhaust memory by fetching enormous blobs).
-    file_cache_max_files: int = 200
-    file_cache_max_bytes_per_file: int = 512 * 1024  # 512 KiB
-
-    # Coding conventions block marked with cache_control. Teams typically
-    # override this via env to encode their house style.
-    coding_conventions: str = (
-        "Default conventions:\n"
-        "- Prefer small, focused functions with clear names.\n"
-        "- Handle errors explicitly at system boundaries only.\n"
-        "- Avoid adding comments that restate the code.\n"
-        "- Keep public APIs backwards-compatible unless a break is justified."
-    )
-
-    def __post_init__(self):
-        if self.small_pr_files_threshold <= 0:
-            self.small_pr_files_threshold = 1
-        if self.small_pr_lines_threshold <= 0:
-            self.small_pr_lines_threshold = 1
-        if self.max_iterations <= 0:
-            self.max_iterations = 1
-        if self.timeout_ms <= 0:
-            self.timeout_ms = 30_000
-        allowed = {"low", "medium", "high"}
-        if self.min_confidence_to_post not in allowed:
-            self.min_confidence_to_post = "high"
 
 
 @dataclass
@@ -387,11 +308,7 @@ class Config:
         
         return True
     
-    @staticmethod
-    def _matches_pattern(file_path: str, pattern: str) -> bool:
-        """Check if file path matches a pattern."""
-        import fnmatch
-        return fnmatch.fnmatch(file_path, pattern)
+   
     
     @staticmethod
     def _is_test_file(file_path: str) -> bool:
